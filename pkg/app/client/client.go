@@ -491,6 +491,12 @@ func (c *Client) do(ctx context.Context, req *protocol.Request, resp *protocol.R
 		return fmt.Errorf("unsupported protocol %q. http and https are supported", scheme)
 	}
 	host := uri.Host()
+	serverName := ""
+	if req.UseHostHeader {
+		if authority := req.Header.Host(); len(authority) > 0 {
+			serverName = string(authority)
+		}
+	}
 	startCleaner := false
 
 	c.mLock.Lock()
@@ -501,7 +507,13 @@ func (c *Client) do(ctx context.Context, req *protocol.Request, resp *protocol.R
 	}
 
 	h := string(host)
-	hc := m[h]
+	key := h
+	if isTLS && serverName != "" {
+		// Keep the logical authority in the pool key so two domains that
+		// resolve to the same endpoint do not share a TLS session/config.
+		key = serverName + "|" + h
+	}
+	hc := m[key]
 	if hc == nil {
 		if c.clientFactory == nil {
 			// load http1 client by default
@@ -509,9 +521,10 @@ func (c *Client) do(ctx context.Context, req *protocol.Request, resp *protocol.R
 		}
 		hc, _ = c.clientFactory.NewHostClient()
 		hc.SetDynamicConfig(&client.DynamicConfig{
-			Addr:     utils.AddMissingPort(h, isTLS),
-			ProxyURI: proxyURI,
-			IsTLS:    isTLS,
+			Addr:       utils.AddMissingPort(h, isTLS),
+			ProxyURI:   proxyURI,
+			IsTLS:      isTLS,
+			ServerName: serverName,
 		})
 
 		// re-configure hook
@@ -523,7 +536,7 @@ func (c *Client) do(ctx context.Context, req *protocol.Request, resp *protocol.R
 			}
 		}
 
-		m[h] = hc
+		m[key] = hc
 		if len(m) == 1 {
 			startCleaner = true
 		}

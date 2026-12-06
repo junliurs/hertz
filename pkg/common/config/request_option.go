@@ -24,9 +24,10 @@ type RequestOptions struct {
 	tags map[string]string
 	isSD bool
 
-	dialTimeout  time.Duration
-	readTimeout  time.Duration
-	writeTimeout time.Duration
+	dialTimeout      time.Duration
+	dialTimeoutLimit time.Duration
+	readTimeout      time.Duration
+	writeTimeout     time.Duration
 	// Request timeout. Usually set by DoDeadline or DoTimeout
 	// if <= 0, means not set
 	requestTimeout time.Duration
@@ -76,6 +77,14 @@ func WithSD(b bool) RequestOption {
 func WithDialTimeout(t time.Duration) RequestOption {
 	return RequestOption{F: func(o *RequestOptions) {
 		o.dialTimeout = t
+	}}
+}
+
+// WithDialTimeoutLimit caps the effective dial timeout without increasing a
+// shorter client or request timeout. A nonpositive limit leaves it unchanged.
+func WithDialTimeoutLimit(t time.Duration) RequestOption {
+	return RequestOption{F: func(o *RequestOptions) {
+		o.dialTimeoutLimit = t
 	}}
 }
 
@@ -131,6 +140,10 @@ func (o *RequestOptions) DialTimeout() time.Duration {
 	return o.dialTimeout
 }
 
+func (o *RequestOptions) DialTimeoutLimit() time.Duration {
+	return o.dialTimeoutLimit
+}
+
 func (o *RequestOptions) ReadTimeout() time.Duration {
 	return o.readTimeout
 }
@@ -169,6 +182,7 @@ func (o *RequestOptions) CopyTo(dst *RequestOptions) {
 	dst.readTimeout = o.readTimeout
 	dst.writeTimeout = o.writeTimeout
 	dst.dialTimeout = o.dialTimeout
+	dst.dialTimeoutLimit = o.dialTimeoutLimit
 	dst.requestTimeout = o.requestTimeout
 	dst.start = o.start
 }

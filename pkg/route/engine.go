@@ -1110,6 +1110,9 @@ func newHttp1OptionFromEngine(engine *Engine) *http1.Option {
 		NoDefaultDate:                 engine.options.NoDefaultDate,
 		NoDefaultContentType:          engine.options.NoDefaultContentType,
 	}
+	if lifecycle, ok := engine.options.ServerLifecycle.(app.ServerLifecycle); ok {
+		opt.ServerLifecycle = lifecycle
+	}
 	// Idle timeout of standard network must not be zero. Set it to -1 seconds if it is zero.
 	// Due to the different triggering ways of the network library, see the actual use of this value for the detailed reasons.
 	if opt.IdleTimeout == 0 && engine.GetTransporterName() == "standard" {

@@ -83,6 +83,7 @@ type Option struct {
 	EnableTrace                   bool
 	ContinueHandler               func(header *protocol.RequestHeader) bool
 	HijackConnHandle              func(c network.Conn, h app.HijackHandler)
+	ServerLifecycle               app.ServerLifecycle
 }
 
 type Server struct {
@@ -346,11 +347,27 @@ func (s Server) Serve(c context.Context, conn network.Conn) (err error) {
 		//
 		// NOTE: All middlewares and business handler will be executed in this. And at this point, the request has been parsed
 		// and the route has been matched.
-		s.Core.ServeHTTP(cc, ctx)
+		shortCircuit := false
+		if s.ServerLifecycle != nil {
+			var lifecycleErr error
+			cc, shortCircuit, lifecycleErr = s.ServerLifecycle.ServerBegin(cc, ctx)
+			if lifecycleErr != nil {
+				hlog.SystemLogger().CtxWarnf(cc, "server lifecycle begin failed: %v", lifecycleErr)
+				shortCircuit = false
+			}
+		}
+		if !shortCircuit {
+			s.Core.ServeHTTP(cc, ctx)
+		}
 		if s.EnableTrace {
 			// application layer handle finished
 			if last := eventsToTrigger.pop(); last != nil {
 				last(ctx.GetTraceInfo(), err)
+			}
+		}
+		if s.ServerLifecycle != nil {
+			if lifecycleErr := s.ServerLifecycle.ServerResponse(cc, ctx); lifecycleErr != nil {
+				hlog.SystemLogger().CtxWarnf(cc, "server lifecycle response failed: %v", lifecycleErr)
 			}
 		}
 
@@ -383,6 +400,9 @@ func (s Server) Serve(c context.Context, conn network.Conn) (err error) {
 			})
 		}
 		if err = writeResponse(ctx, zw); err != nil {
+			if s.ServerLifecycle != nil {
+				s.ServerLifecycle.ServerComplete(cc, ctx, err)
+			}
 			return
 		}
 
@@ -408,7 +428,13 @@ func (s Server) Serve(c context.Context, conn network.Conn) (err error) {
 		}
 		// Flush the response.
 		if err = zw.Flush(); err != nil {
+			if s.ServerLifecycle != nil {
+				s.ServerLifecycle.ServerComplete(cc, ctx, err)
+			}
 			return
+		}
+		if s.ServerLifecycle != nil {
+			s.ServerLifecycle.ServerComplete(cc, ctx, nil)
 		}
 		if s.EnableTrace {
 			// write finished

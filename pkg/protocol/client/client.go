@@ -105,6 +105,9 @@ type DynamicConfig struct {
 	Addr     string
 	ProxyURI *protocol.URI
 	IsTLS    bool
+	// ServerName is the logical authority used for TLS SNI when Addr is a
+	// resolved endpoint different from the request Host.
+	ServerName string
 }
 
 // RetryIfFunc signature of retry if function

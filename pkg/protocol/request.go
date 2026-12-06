@@ -106,6 +106,11 @@ type Request struct {
 
 	isTLS bool
 
+	// UseHostHeader keeps the Host header as the logical authority while the
+	// URI host is used as the dial endpoint. It lets a MeshLib client connect
+	// to a resolved ip:port without rewriting the wire Host header or TLS SNI.
+	UseHostHeader bool
+
 	multipartFiles  []*File
 	multipartFields []*MultipartField
 
@@ -195,6 +200,7 @@ func (req *Request) resetSkipHeaderAndConn() {
 func (req *Request) ResetSkipHeader() {
 	req.resetSkipHeaderAndConn()
 	req.isTLS = false
+	req.UseHostHeader = false
 }
 
 func SwapRequestBody(a, b *Request) {

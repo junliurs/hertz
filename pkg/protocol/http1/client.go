@@ -104,9 +104,10 @@ type HostClient struct {
 	//    - foobar.com:80
 	//    - foobar.com:443
 	//    - foobar.com:8080
-	Addr     string
-	IsTLS    bool
-	ProxyURI *protocol.URI
+	Addr       string
+	IsTLS      bool
+	ProxyURI   *protocol.URI
+	ServerName string
 
 	clientName  atomic.Value
 	lastUseTime uint32
@@ -134,6 +135,7 @@ func (c *HostClient) SetDynamicConfig(dc *client.DynamicConfig) {
 	c.Addr = dc.Addr
 	c.ProxyURI = dc.ProxyURI
 	c.IsTLS = dc.IsTLS
+	c.ServerName = dc.ServerName
 
 	// start observation after setting addr to avoid race
 	if c.StateObserve != nil {
@@ -269,10 +271,12 @@ type wantConnQueue struct {
 //
 // inspired by net/http/transport.go
 type wantConn struct {
-	ready chan struct{}
-	mu    sync.Mutex // protects conn, err, close(ready)
-	conn  *clientConn
-	err   error
+	ready       chan struct{}
+	dialTimeout time.Duration
+	deadline    time.Time
+	mu          sync.Mutex // protects conn, err, close(ready)
+	conn        *clientConn
+	err         error
 }
 
 // DoTimeout performs the given request and waits for response during
@@ -436,6 +440,13 @@ func (c *HostClient) Do(ctx context.Context, req *protocol.Request, resp *protoc
 		}
 
 		wait := retry.Delay(attempts, err, retryCfg)
+		if options := req.Options(); wait > 0 && options.RequestTimeout() > 0 {
+			wait = calcTimeout(options.StartTime().Add(options.RequestTimeout()), wait)
+			if wait <= 0 {
+				err = errTimeout
+				break
+			}
+		}
 		// Retry after wait time
 		time.Sleep(wait)
 	}
@@ -505,6 +516,7 @@ func (c *HostClient) getTimeouts(o *config.RequestOptions) (dtimeout, rtimeout, 
 	if v := o.DialTimeout(); v > 0 {
 		dtimeout = v
 	}
+	dtimeout = limitDialTimeout(dtimeout, o.DialTimeoutLimit())
 	rtimeout = c.ReadTimeout
 	if v := o.ReadTimeout(); v > 0 {
 		rtimeout = v
@@ -514,6 +526,13 @@ func (c *HostClient) getTimeouts(o *config.RequestOptions) (dtimeout, rtimeout, 
 		wtimeout = v
 	}
 	return
+}
+
+func limitDialTimeout(timeout, limit time.Duration) time.Duration {
+	if limit > 0 && (timeout <= 0 || limit < timeout) {
+		return limit
+	}
+	return timeout
 }
 
 func (c *HostClient) doNonNilReqResp(req *protocol.Request, resp *protocol.Response) (bool, error) {
@@ -551,7 +570,7 @@ func (c *HostClient) doNonNilReqResp(req *protocol.Request, resp *protocol.Respo
 	if timeout < 0 {
 		return false, errTimeout
 	}
-	cc, inPool, err := c.acquireConn(timeout)
+	cc, inPool, err := c.acquireConn(timeout, o.DialTimeoutLimit(), deadline)
 	if err != nil {
 		return false, err
 	}
@@ -816,7 +835,7 @@ func (c *HostClient) SetMaxConns(newMaxConns int) {
 	c.connsLock.Unlock()
 }
 
-func (c *HostClient) acquireConn(dialTimeout time.Duration) (cc *clientConn, inPool bool, err error) {
+func (c *HostClient) acquireConn(dialTimeout, dialTimeoutLimit time.Duration, deadline time.Time) (cc *clientConn, inPool bool, err error) {
 	createConn := false
 	startCleaner := false
 
@@ -848,32 +867,36 @@ func (c *HostClient) acquireConn(dialTimeout time.Duration) (cc *clientConn, inP
 			return nil, true, errs.ErrNoFreeConns
 		}
 
-		timeout := c.MaxConnWaitTimeout
+		timeout := calcTimeout(deadline, c.MaxConnWaitTimeout)
+		if timeout <= 0 {
+			return nil, false, errTimeout
+		}
+		waitingForDeadline := timeout < c.MaxConnWaitTimeout
 
 		// wait for a free connection
 		tc := timer.AcquireTimer(timeout)
 		defer timer.ReleaseTimer(tc)
 
-		w := &wantConn{
-			ready: make(chan struct{}, 1),
-		}
-		defer func() {
-			if err != nil {
-				w.cancel(c, err)
-			}
-		}()
-
 		// Note: In the case of setting MaxConnWaitTimeout, if the number
 		// of connections in the connection pool exceeds the maximum
 		// number of connections and needs to establish a connection while
-		// waiting, the dialtimeout on the hostclient is used instead of
-		// the dialtimeout in request options.
+		// waiting, the dial timeout on the host client is used with the
+		// request's dial limit and deadline.
+		w := &wantConn{
+			ready:       make(chan struct{}, 1),
+			dialTimeout: limitDialTimeout(c.DialTimeout, dialTimeoutLimit),
+			deadline:    deadline,
+		}
 		c.queueForIdle(w)
 
 		select {
 		case <-w.ready:
 			return w.conn, true, w.err
 		case <-tc.C:
+			w.cancel(c, errs.ErrNoFreeConns)
+			if waitingForDeadline {
+				return nil, false, errTimeout
+			}
 			return nil, true, errs.ErrNoFreeConns
 		}
 	}
@@ -903,7 +926,13 @@ func (c *HostClient) queueForIdle(w *wantConn) {
 }
 
 func (c *HostClient) dialConnFor(w *wantConn) {
-	conn, err := c.dialHostHard(c.DialTimeout)
+	timeout := calcTimeout(w.deadline, w.dialTimeout)
+	if timeout < 0 {
+		w.tryDeliver(nil, errTimeout)
+		c.decConnsCount()
+		return
+	}
+	conn, err := c.dialHostHard(timeout)
 	if err != nil {
 		w.tryDeliver(nil, err)
 		c.decConnsCount()
@@ -1173,6 +1202,9 @@ func (c *HostClient) cachedTLSConfig(addr string) *tls.Config {
 
 	if c.IsTLS && cfgAddr == "" {
 		cfgAddr = addr
+	}
+	if c.IsTLS && c.ServerName != "" {
+		cfgAddr = c.ServerName
 	}
 
 	if cfgAddr == "" {

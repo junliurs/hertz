@@ -385,6 +385,22 @@ func TestTimeoutPriority(t *testing.T) {
 			60 * time.Millisecond,
 			errDialTimeout,
 		},
+		{
+			"DialTimeout_limit_shorter_than_client",
+			&slowDialer{},
+			&ClientOptions{DialTimeout: 150 * time.Millisecond},
+			config.WithDialTimeoutLimit(60 * time.Millisecond),
+			60 * time.Millisecond,
+			errDialTimeout,
+		},
+		{
+			"DialTimeout_limit_longer_than_client",
+			&slowDialer{},
+			&ClientOptions{DialTimeout: 60 * time.Millisecond},
+			config.WithDialTimeoutLimit(150 * time.Millisecond),
+			60 * time.Millisecond,
+			errDialTimeout,
+		},
 	}
 
 	for _, tt := range tests {

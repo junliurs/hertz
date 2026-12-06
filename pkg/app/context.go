@@ -236,7 +236,16 @@ type RequestContext struct {
 
 	binder binding.Binder
 	exiled bool
+
+	// MeshlibState is reserved for the MeshLib server lifecycle adapter.
+	// Hertz recycles RequestContext values, so the adapter overwrites it at
+	// ServerBegin and clears it at ServerComplete.
+	MeshlibState any
 }
+
+// Conn returns the underlying connection. It is used by protocol adapters that
+// need per-connection state without another map lookup.
+func (ctx *RequestContext) Conn() network.Conn { return ctx.conn }
 
 // Exile marks this RequestContext as not to be recycled.
 // Experimental features: Use with caution, it may have a slight impact on performance.

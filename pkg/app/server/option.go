@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server/binding"
 	"github.com/cloudwego/hertz/pkg/app/server/registry"
 	"github.com/cloudwego/hertz/pkg/common/config"
@@ -31,6 +32,15 @@ import (
 	"github.com/cloudwego/hertz/pkg/network"
 	"github.com/cloudwego/hertz/pkg/network/standard"
 )
+
+// WithServerLifecycle installs a protocol-level request lifecycle hook. The
+// hook runs before the handler chain, before the response is written and after
+// the response is flushed.
+func WithServerLifecycle(lifecycle app.ServerLifecycle) config.Option {
+	return config.Option{F: func(o *config.Options) {
+		o.ServerLifecycle = lifecycle
+	}}
+}
 
 // WithKeepAliveTimeout sets keep-alive timeout.
 //

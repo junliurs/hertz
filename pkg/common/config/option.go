@@ -80,6 +80,10 @@ type Options struct {
 	BindConfig                   interface{}
 	CustomBinder                 interface{}
 	CustomValidator              interface{}
+	// ServerLifecycle is an optional protocol-level lifecycle hook. It stays
+	// untyped here to avoid a config -> app import cycle; http1 asserts it to
+	// app.ServerLifecycle.
+	ServerLifecycle interface{}
 
 	// Deprecated: Use CustomValidator with a ValidatorFunc instead
 	ValidateConfig interface{}
