@@ -21,8 +21,9 @@ import "time"
 var preDefinedOpts []RequestOption
 
 type RequestOptions struct {
-	tags map[string]string
-	isSD bool
+	tags                 map[string]string
+	isSD                 bool
+	requestTimeoutOnWait bool
 
 	dialTimeout      time.Duration
 	dialTimeoutLimit time.Duration
@@ -118,6 +119,13 @@ func WithRequestTimeout(t time.Duration) RequestOption {
 	}}
 }
 
+// WithRequestTimeoutOnWait bounds connection pool and retry waits by the request timeout.
+func WithRequestTimeoutOnWait(enabled bool) RequestOption {
+	return RequestOption{F: func(o *RequestOptions) {
+		o.requestTimeoutOnWait = enabled
+	}}
+}
+
 func (o *RequestOptions) Apply(opts []RequestOption) {
 	for _, op := range opts {
 		op.F(o)
@@ -156,6 +164,10 @@ func (o *RequestOptions) RequestTimeout() time.Duration {
 	return o.requestTimeout
 }
 
+func (o *RequestOptions) RequestTimeoutOnWait() bool {
+	return o.requestTimeoutOnWait
+}
+
 // StartRequest records the start time of the request.
 //
 // Note: Users should not call this method.
@@ -184,6 +196,7 @@ func (o *RequestOptions) CopyTo(dst *RequestOptions) {
 	dst.dialTimeout = o.dialTimeout
 	dst.dialTimeoutLimit = o.dialTimeoutLimit
 	dst.requestTimeout = o.requestTimeout
+	dst.requestTimeoutOnWait = o.requestTimeoutOnWait
 	dst.start = o.start
 }
 

@@ -75,6 +75,36 @@ import (
 
 var errDialTimeout = errs.New(errs.ErrTimeout, errs.ErrorTypePublic, "dial timeout")
 
+func TestHostClientRequestTimeoutInPoolWait(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		boundWait bool
+		want      error
+	}{
+		{"default", false, errs.ErrNoFreeConns},
+		{"request deadline", true, errs.ErrTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &HostClient{
+				ClientOptions: &ClientOptions{MaxConns: 1, MaxConnWaitTimeout: 200 * time.Millisecond},
+				Addr:          "foobar",
+				connsCount:    1,
+			}
+			req := protocol.AcquireRequest()
+			defer protocol.ReleaseRequest(req)
+			req.SetRequestURI("http://foobar/")
+			if tc.boundWait {
+				req.SetOptions(config.WithRequestTimeoutOnWait(true))
+			}
+			resp := protocol.AcquireResponse()
+			defer protocol.ReleaseResponse(resp)
+			if err := c.DoDeadline(context.Background(), req, resp, time.Now().Add(100*time.Millisecond)); !errors.Is(err, tc.want) {
+				t.Fatalf("DoDeadline returned %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestHostClientMaxConnWaitTimeoutWithEarlierDeadline(t *testing.T) {
 	var (
 		emptyBodyCount uint8
@@ -104,6 +134,7 @@ func TestHostClientMaxConnWaitTimeoutWithEarlierDeadline(t *testing.T) {
 			req.SetRequestURI("http://foobar/baz")
 			req.Header.SetMethod(consts.MethodPost)
 			req.SetBodyString("bar")
+			req.SetOptions(config.WithRequestTimeoutOnWait(true))
 			resp := protocol.AcquireResponse()
 
 			if err := c.DoDeadline(context.Background(), req, resp, time.Now().Add(timeout)); err != nil {

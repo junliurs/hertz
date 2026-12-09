@@ -440,7 +440,7 @@ func (c *HostClient) Do(ctx context.Context, req *protocol.Request, resp *protoc
 		}
 
 		wait := retry.Delay(attempts, err, retryCfg)
-		if options := req.Options(); wait > 0 && options.RequestTimeout() > 0 {
+		if options := req.Options(); wait > 0 && options.RequestTimeoutOnWait() && options.RequestTimeout() > 0 {
 			wait = calcTimeout(options.StartTime().Add(options.RequestTimeout()), wait)
 			if wait <= 0 {
 				err = errTimeout
@@ -570,7 +570,11 @@ func (c *HostClient) doNonNilReqResp(req *protocol.Request, resp *protocol.Respo
 	if timeout < 0 {
 		return false, errTimeout
 	}
-	cc, inPool, err := c.acquireConn(timeout, o.DialTimeoutLimit(), deadline)
+	var waitDeadline time.Time
+	if o.RequestTimeoutOnWait() {
+		waitDeadline = deadline
+	}
+	cc, inPool, err := c.acquireConn(timeout, o.DialTimeoutLimit(), waitDeadline)
 	if err != nil {
 		return false, err
 	}
