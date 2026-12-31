@@ -865,6 +865,18 @@ func (h *ResponseHeader) AddArgBytes(key, value []byte, noValue bool) {
 	h.h = appendArgBytes(h.h, key, value, noValue)
 }
 
+// AddParsedHeaderBytes adds a pre-parsed response header without allocating
+// temporary strings while preserving special-header handling and normalization.
+func (h *ResponseHeader) AddParsedHeaderBytes(key, value []byte) {
+	if h.setSpecialHeader(key, value) {
+		return
+	}
+	h.h = appendArgBytes(h.h, key, value, ArgsHasValue)
+	if !h.disableNormalizing && len(h.h) > 0 {
+		utils.NormalizeHeaderKey(h.h[len(h.h)-1].key, false)
+	}
+}
+
 func (h *ResponseHeader) SetArgBytes(key, value []byte, noValue bool) {
 	h.h = setArgBytes(h.h, key, value, noValue)
 }
@@ -1291,6 +1303,51 @@ func (h *RequestHeader) SetBytesKV(key, value []byte) {
 
 func (h *RequestHeader) AddArgBytes(key, value []byte, noValue bool) {
 	h.h = appendArgBytes(h.h, key, value, noValue)
+}
+
+// SetHTTPVersion sets the HTTP protocol version string (HTTP/1.1 or HTTP/1.0).
+func (h *RequestHeader) SetHTTPVersion(major, minor uint32) {
+	if major == 1 && minor >= 1 {
+		h.SetProtocol(consts.HTTP11)
+		return
+	}
+	h.SetProtocol(consts.HTTP10)
+}
+
+// AddParsedHeaderBytes adds an already-parsed header entry from an external
+// wire framer (such as the MeshLib HTTP ingress ring), dispatching known
+// special fields and normalizing header names unless disabled.
+func (h *RequestHeader) AddParsedHeaderBytes(key, value []byte) {
+	if len(key) > 0 {
+		switch key[0] | 0x20 {
+		case 'u':
+			if utils.CaseInsensitiveCompare(key, bytestr.StrUserAgent) {
+				h.SetUserAgentBytes(value)
+				return
+			}
+		case 'c':
+			if utils.CaseInsensitiveCompare(key, bytestr.StrContentType) {
+				h.SetContentTypeBytes(value)
+				return
+			}
+			if utils.CaseInsensitiveCompare(key, bytestr.StrConnection) {
+				if bytes.Equal(value, bytestr.StrClose) {
+					h.SetConnectionClose(true)
+				} else {
+					h.SetConnectionClose(false)
+					h.h = appendArgBytes(h.h, key, value, ArgsHasValue)
+				}
+				return
+			}
+		}
+	}
+	if !h.disableNormalizing {
+		h.bufKV.key = append(h.bufKV.key[:0], key...)
+		utils.NormalizeHeaderKey(h.bufKV.key, false)
+		h.h = appendArgBytes(h.h, h.bufKV.key, value, ArgsHasValue)
+		return
+	}
+	h.h = appendArgBytes(h.h, key, value, ArgsHasValue)
 }
 
 // SetUserAgentBytes sets User-Agent header value.

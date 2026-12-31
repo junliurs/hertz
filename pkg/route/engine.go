@@ -414,6 +414,9 @@ func (engine *Engine) alpnEnable() bool {
 
 func (engine *Engine) listenAndServe() error {
 	hlog.SystemLogger().Infof("Using network library=%s", engine.GetTransporterName())
+	if binder, ok := engine.transport.(RingEngineBinder); ok {
+		binder.BindEngine(engine)
+	}
 	return engine.transport.ListenAndServe(engine.onData)
 }
 
