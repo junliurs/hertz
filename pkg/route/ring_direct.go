@@ -41,6 +41,8 @@ type RingRequestHooks struct {
 	Populate         func(rc *app.RequestContext)
 	BeforeWrite      func(ctx context.Context, rc *app.RequestContext) error
 	WriteAndComplete func(rc *app.RequestContext, hdrBuf, body []byte, connClose bool, handlerEndNS int64) error
+	// WriteStream optionally streams rc.Response's body stream incrementally.
+	WriteStream func(rc *app.RequestContext, connClose bool, handlerEndNS int64) error
 }
 
 // ServeRingRequest executes the Hertz middleware/handler chain on an
@@ -102,6 +104,13 @@ func (engine *Engine) ServeRingRequest(c context.Context, hdrBuf []byte, isHTTP1
 
 	if rc.Response.GetHijackWriter() != nil {
 		_ = rc.Response.GetHijackWriter().Finalize()
+	}
+
+	if rc.Response.IsBodyStream() && hooks.WriteStream != nil {
+		if werr := hooks.WriteStream(rc, connClose, handlerEndNS); werr != nil {
+			err = werr
+		}
+		return hdrBuf, err
 	}
 
 	var body []byte
