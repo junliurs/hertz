@@ -1374,12 +1374,20 @@ func (h *RequestHeader) SetHTTPVersion(major, minor uint32) {
 func (h *RequestHeader) AddParsedHeaderBytes(key, value []byte) {
 	if len(key) > 0 {
 		switch key[0] | 0x20 {
+		case 'h':
+			if utils.CaseInsensitiveCompare(key, bytestr.StrHost) {
+				h.SetHostBytes(value)
+				return
+			}
 		case 'u':
 			if utils.CaseInsensitiveCompare(key, bytestr.StrUserAgent) {
 				h.SetUserAgentBytes(value)
 				return
 			}
 		case 't':
+			if utils.CaseInsensitiveCompare(key, bytestr.StrTransferEncoding) {
+				return
+			}
 			if utils.CaseInsensitiveCompare(key, bytestr.StrTrailer) {
 				v := append(h.bufKV.value[:0], value...)
 				_ = h.Trailer().SetTrailers(v)

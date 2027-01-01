@@ -19,6 +19,7 @@ package route
 import (
 	"bytes"
 	"context"
+	"errors"
 	"time"
 
 	"github.com/cloudwego/hertz/internal/bytestr"
@@ -47,6 +48,8 @@ type RingRequestHooks struct {
 	// WriteStream optionally streams rc.Response's body stream incrementally.
 	WriteStream func(rc *app.RequestContext, connClose bool, handlerEndNS int64) error
 }
+
+var errRingHijackUnsupported = errors.New("hertz: connection hijack is not supported on meshlib ring")
 
 // ServeRingRequest executes the Hertz middleware/handler chain on an
 // already-parsed HTTP/1.1 request without allocating a net.Conn reader/writer,
@@ -118,6 +121,12 @@ func (engine *Engine) ServeRingRequest(c context.Context, hdrBuf []byte, isHTTP1
 	if !rc.IsGet() && rc.IsHead() {
 		rc.Response.SkipBody = true
 	}
+	if rc.GetHijackHandler() != nil {
+		connClose = true
+		if err == nil {
+			err = errRingHijackUnsupported
+		}
+	}
 	if connClose {
 		rc.Response.Header.SetCanonical(bytestr.StrConnection, bytestr.StrClose)
 	} else if !isHTTP11 {
@@ -170,8 +179,10 @@ func (engine *Engine) ServeRingRequest(c context.Context, hdrBuf []byte, isHTTP1
 		zw := network.NewWriter(&streamBuf)
 		if werr := resp.Write(&rc.Response, zw); werr != nil {
 			err = werr
+			connClose = true
 		} else if ferr := zw.Flush(); ferr != nil {
 			err = ferr
+			connClose = true
 		}
 		hdrBuf = hdrBuf[:0]
 		body = streamBuf.Bytes()

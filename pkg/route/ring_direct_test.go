@@ -230,11 +230,15 @@ func TestRingDirectHijackAndTrace(t *testing.T) {
 	tr := &fakeRingTracer{}
 	opt := config.NewOptions(nil)
 	opt.Tracers = append(opt.Tracers, tr)
+	opt.TransporterNewer = func(options *config.Options) network.Transporter { return &fakeRingTransporter{} }
 	engine := NewEngine(opt)
 	if err := engine.Init(); err != nil {
 		t.Fatal(err)
 	}
 	if err := engine.MarkAsRunning(); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.listenAndServe(); err != nil {
 		t.Fatal(err)
 	}
 	engine.GET("/hijack", func(ctx context.Context, c *app.RequestContext) {
@@ -317,5 +321,62 @@ func TestRingDirectHijackAndTrace(t *testing.T) {
 	}
 	if tr.recvSize != wantHdrBytes+4 || tr.sendSize <= 0 || len(tr.events) != 4 {
 		t.Fatalf("trace stats incomplete: recv=%d (want %d) send=%d events=%d", tr.recvSize, wantHdrBytes+4, tr.sendSize, len(tr.events))
+	}
+
+	// Empty comma-separated Trailer tokens and duplicate Host / TE: chunked in AddParsedHeaderBytes.
+	var hdrClose bool
+	_, err = engine.ServeRingRequest(context.Background(), nil, true, false, RingRequestHooks{
+		Populate: func(rc *app.RequestContext) {
+			rc.Request.Header.SetMethodBytes([]byte("POST"))
+			rc.Request.Header.SetRequestURIBytes([]byte("/trace"))
+			rc.Request.Header.SetHostBytes([]byte("a.local"))
+			rc.Request.Header.SetHTTPVersion(1, 1)
+			rc.Request.Header.AddParsedHeaderBytes([]byte("Host"), []byte("b.local"))
+			rc.Request.Header.AddParsedHeaderBytes([]byte("Transfer-Encoding"), []byte("chunked"))
+			rc.Request.Header.AddParsedHeaderBytes([]byte("Trailer"), []byte(",x-foo, ,x-bar"))
+			if string(rc.Request.Header.Host()) != "b.local" {
+				t.Errorf("Host override failed: %q", rc.Request.Header.Host())
+			}
+			hostCount := 0
+			rc.Request.Header.VisitAll(func(k, _ []byte) {
+				if strings.EqualFold(string(k), "host") {
+					hostCount++
+				}
+				if strings.EqualFold(string(k), "transfer-encoding") {
+					t.Errorf("unexpected Transfer-Encoding retained: %q", k)
+				}
+			})
+			if hostCount != 1 {
+				t.Errorf("expected 1 Host header, got %d", hostCount)
+			}
+		},
+		WriteAndComplete: func(rc *app.RequestContext, h, b []byte, cc bool, _ int64) error {
+			hdrClose = cc
+			return nil
+		},
+	})
+	if err != nil || hdrClose {
+		t.Fatalf("header parity failed: err=%v close=%v", err, hdrClose)
+	}
+
+	// rc.Hijack(fn) without HijackWriter returns unsupported error and forces Connection: close.
+	engine.GET("/hijackonly", func(ctx context.Context, c *app.RequestContext) {
+		c.Hijack(func(network.Conn) {})
+	})
+	var hijackClose bool
+	_, err = engine.ServeRingRequest(context.Background(), nil, true, false, RingRequestHooks{
+		Populate: func(rc *app.RequestContext) {
+			rc.Request.Header.SetMethodBytes([]byte("GET"))
+			rc.Request.Header.SetRequestURIBytes([]byte("/hijackonly"))
+			rc.Request.Header.SetHostBytes([]byte("example.local"))
+			rc.Request.Header.SetHTTPVersion(1, 1)
+		},
+		WriteAndComplete: func(rc *app.RequestContext, h, b []byte, cc bool, _ int64) error {
+			hijackClose = cc
+			return nil
+		},
+	})
+	if err == nil || !hijackClose {
+		t.Fatalf("hijack-only expected error + connClose, got err=%v close=%v", err, hijackClose)
 	}
 }
