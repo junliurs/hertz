@@ -41,6 +41,7 @@ type RingEngineBinder interface {
 // response completion.
 type RingRequestHooks struct {
 	Populate         func(rc *app.RequestContext)
+	RecvHeaderBytes  func() int
 	BeforeWrite      func(ctx context.Context, rc *app.RequestContext) error
 	WriteAndComplete func(rc *app.RequestContext, hdrBuf, body []byte, connClose bool, handlerEndNS int64) error
 	// WriteStream optionally streams rc.Response's body stream incrementally.
@@ -90,7 +91,13 @@ func (engine *Engine) ServeRingRequest(c context.Context, hdrBuf []byte, isHTTP1
 			if cl < 0 {
 				cl = 0
 			}
-			ti.Stats().SetRecvSize(rc.Request.Header.Len() + cl)
+			hdrBytes := 0
+			if hooks.RecvHeaderBytes != nil {
+				hdrBytes = hooks.RecvHeaderBytes()
+			} else {
+				hdrBytes = len(rc.Request.Header.RawHeaders())
+			}
+			ti.Stats().SetRecvSize(hdrBytes + cl)
 		}
 		internalStats.Record(ti, stats.ServerHandleStart, nil)
 	}
@@ -118,6 +125,9 @@ func (engine *Engine) ServeRingRequest(c context.Context, hdrBuf []byte, isHTTP1
 	}
 
 	if rc.Response.GetHijackWriter() != nil {
+		if engine.enableTrace {
+			internalStats.Record(rc.GetTraceInfo(), stats.WriteStart, nil)
+		}
 		err = rc.Response.GetHijackWriter().Finalize()
 		if err != nil {
 			connClose = true
@@ -126,6 +136,9 @@ func (engine *Engine) ServeRingRequest(c context.Context, hdrBuf []byte, isHTTP1
 			if werr := hooks.WriteAndComplete(rc, nil, nil, connClose, handlerEndNS); werr != nil && err == nil {
 				err = werr
 			}
+		}
+		if engine.enableTrace {
+			internalStats.Record(rc.GetTraceInfo(), stats.WriteFinish, err)
 		}
 		return hdrBuf, err
 	}

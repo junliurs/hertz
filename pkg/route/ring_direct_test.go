@@ -275,9 +275,25 @@ func TestRingDirectHijackAndTrace(t *testing.T) {
 	if completeCalls != 1 || gotHdrLen != 0 || gotBodyLen != 0 {
 		t.Fatalf("hijack complete=%d hdr=%d body=%d", completeCalls, gotHdrLen, gotBodyLen)
 	}
+	sawWriteStart := false
+	sawWriteFinish := false
+	for _, ev := range tr.events {
+		if ev == stats.WriteStart {
+			sawWriteStart = true
+		}
+		if ev == stats.WriteFinish {
+			sawWriteFinish = true
+		}
+	}
+	if !sawWriteStart || !sawWriteFinish {
+		t.Fatalf("hijack missing write trace events: %v", tr.events)
+	}
 
 	// Next pooled RequestContext must not inherit HijackHandler; also verify trace stats.
 	tr.events = nil
+	tr.recvSize = 0
+	tr.sendSize = 0
+	const wantHdrBytes = 123
 	_, err = engine.ServeRingRequest(context.Background(), nil, true, false, RingRequestHooks{
 		Populate: func(rc *app.RequestContext) {
 			if rc.GetHijackHandler() != nil {
@@ -287,9 +303,11 @@ func TestRingDirectHijackAndTrace(t *testing.T) {
 			rc.Request.Header.SetRequestURIBytes([]byte("/trace"))
 			rc.Request.Header.SetHostBytes([]byte("example.local"))
 			rc.Request.Header.SetHTTPVersion(1, 1)
+			rc.Request.Header.AddParsedHeaderBytes([]byte("Cookie"), []byte("a=1; b=2"))
 			rc.Request.Header.SetContentLength(4)
 			rc.Request.SetBodyRaw([]byte("ping"))
 		},
+		RecvHeaderBytes: func() int { return wantHdrBytes },
 		WriteAndComplete: func(rc *app.RequestContext, h, b []byte, _ bool, _ int64) error {
 			return nil
 		},
@@ -297,7 +315,7 @@ func TestRingDirectHijackAndTrace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("trace failed: %v", err)
 	}
-	if tr.recvSize <= 0 || tr.sendSize <= 0 || len(tr.events) != 4 {
-		t.Fatalf("trace stats incomplete: recv=%d send=%d events=%d", tr.recvSize, tr.sendSize, len(tr.events))
+	if tr.recvSize != wantHdrBytes+4 || tr.sendSize <= 0 || len(tr.events) != 4 {
+		t.Fatalf("trace stats incomplete: recv=%d (want %d) send=%d events=%d", tr.recvSize, wantHdrBytes+4, tr.sendSize, len(tr.events))
 	}
 }
