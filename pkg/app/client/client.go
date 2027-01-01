@@ -492,7 +492,7 @@ func (c *Client) do(ctx context.Context, req *protocol.Request, resp *protocol.R
 	}
 	host := uri.Host()
 	serverName := ""
-	if req.UseHostHeader {
+	if isTLS && req.UseHostHeader {
 		if authority := req.Header.Host(); len(authority) > 0 {
 			serverName = string(authority)
 		}
