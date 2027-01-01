@@ -245,7 +245,6 @@ func TestRingDirectHijackAndTrace(t *testing.T) {
 		hw := &fakeRingExtWriter{}
 		_, _ = hw.Write([]byte("raw"))
 		c.Response.HijackWriter(hw)
-		c.Hijack(func(netConn network.Conn) {})
 	})
 	engine.POST("/trace", func(ctx context.Context, c *app.RequestContext) {
 		c.String(200, "hello")
@@ -378,5 +377,54 @@ func TestRingDirectHijackAndTrace(t *testing.T) {
 	})
 	if err == nil || !hijackClose {
 		t.Fatalf("hijack-only expected error + connClose, got err=%v close=%v", err, hijackClose)
+	}
+
+	// HijackWriter + rc.Hijack preserves errRingHijackUnsupported; BeforeWrite error skips Finalize().
+	engine.GET("/hijackboth", func(ctx context.Context, c *app.RequestContext) {
+		hw := &fakeRingExtWriter{}
+		c.Response.HijackWriter(hw)
+		c.Hijack(func(network.Conn) {})
+	})
+	var bothClose bool
+	_, err = engine.ServeRingRequest(context.Background(), nil, true, false, RingRequestHooks{
+		Populate: func(rc *app.RequestContext) {
+			rc.Request.Header.SetMethodBytes([]byte("GET"))
+			rc.Request.Header.SetRequestURIBytes([]byte("/hijackboth"))
+			rc.Request.Header.SetHostBytes([]byte("example.local"))
+			rc.Request.Header.SetHTTPVersion(1, 1)
+		},
+		WriteAndComplete: func(rc *app.RequestContext, h, b []byte, cc bool, _ int64) error {
+			bothClose = cc
+			return nil
+		},
+	})
+	if err != errRingHijackUnsupported || !bothClose {
+		t.Fatalf("hijackboth expected errRingHijackUnsupported + connClose, got err=%v close=%v", err, bothClose)
+	}
+
+	var bwHW *fakeRingExtWriter
+	var bwClose bool
+	engine.GET("/hijackbw", func(ctx context.Context, c *app.RequestContext) {
+		bwHW = &fakeRingExtWriter{}
+		c.Response.HijackWriter(bwHW)
+	})
+	bwErr := io.ErrUnexpectedEOF
+	_, err = engine.ServeRingRequest(context.Background(), nil, true, false, RingRequestHooks{
+		Populate: func(rc *app.RequestContext) {
+			rc.Request.Header.SetMethodBytes([]byte("GET"))
+			rc.Request.Header.SetRequestURIBytes([]byte("/hijackbw"))
+			rc.Request.Header.SetHostBytes([]byte("example.local"))
+			rc.Request.Header.SetHTTPVersion(1, 1)
+		},
+		BeforeWrite: func(ctx context.Context, rc *app.RequestContext) error {
+			return bwErr
+		},
+		WriteAndComplete: func(rc *app.RequestContext, h, b []byte, cc bool, _ int64) error {
+			bwClose = cc
+			return nil
+		},
+	})
+	if err != bwErr || !bwClose || bwHW == nil || bwHW.finalized != 0 {
+		t.Fatalf("hijackbw expected bwErr + close + finalized=0, got err=%v close=%v hw=%+v", err, bwClose, bwHW)
 	}
 }
