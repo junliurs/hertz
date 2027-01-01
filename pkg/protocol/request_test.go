@@ -786,3 +786,18 @@ func TestReqSafeCopy(t *testing.T) {
 		assert.DeepEqual(t, []byte{byte(i)}, reqs[i].Body())
 	}
 }
+
+func TestHasPendingFormOrMultipart(t *testing.T) {
+	req := AcquireRequest()
+	defer ReleaseRequest(req)
+	assert.False(t, req.HasPendingFormOrMultipart())
+	req.SetBody([]byte("plain"))
+	assert.False(t, req.HasPendingFormOrMultipart())
+	req.SetFormData(map[string]string{"k": "v"})
+	assert.True(t, req.HasPendingFormOrMultipart())
+
+	req2 := AcquireRequest()
+	defer ReleaseRequest(req2)
+	req2.SetFileReader("f", "a.txt", bytes.NewBufferString("abc"))
+	assert.True(t, req2.HasPendingFormOrMultipart())
+}

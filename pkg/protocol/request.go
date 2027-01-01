@@ -228,6 +228,12 @@ func (req *Request) PostArgString() []byte {
 	return req.postArgs.QueryString()
 }
 
+// HasPendingFormOrMultipart reports whether request body data still lives in
+// postArgs or multipart fields/files rather than req.BodyBytes().
+func (req *Request) HasPendingFormOrMultipart() bool {
+	return req.postArgs.Len() > 0 || len(req.multipartFiles) > 0 || len(req.multipartFields) > 0 || req.multipartForm != nil
+}
+
 // MultipartForm returns request's multipart form.
 //
 // Returns errors.ErrNoMultipartForm if request's Content-Type

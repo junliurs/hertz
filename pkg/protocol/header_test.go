@@ -869,3 +869,23 @@ func TestAppendHeaderLine(t *testing.T) {
 		})
 	}
 }
+
+func TestAddParsedHeaderBytesSemantics(t *testing.T) {
+	var rh ResponseHeader
+	rh.AddParsedHeaderBytes([]byte("Date"), []byte("Wed, 01 Jan 2027 00:00:00 GMT"))
+	assert.DeepEqual(t, "Wed, 01 Jan 2027 00:00:00 GMT", string(rh.Peek("Date")))
+	rh.AddParsedHeaderBytes([]byte("connection"), []byte("keep-alive, CLOSE"))
+	assert.True(t, rh.ConnectionClose())
+	rh.AddParsedHeaderBytes([]byte("connection"), []byte("Upgrade"))
+	assert.False(t, rh.ConnectionClose())
+	assert.DeepEqual(t, "Upgrade", string(rh.Peek("Connection")))
+
+	var qh RequestHeader
+	qh.SetConnectionClose(true)
+	qh.AddParsedHeaderBytes([]byte("connection"), []byte("keep-alive"))
+	assert.True(t, qh.ConnectionClose())
+	qh.AddParsedHeaderBytes([]byte("Trailer"), []byte("X-Checksum"))
+	assert.DeepEqual(t, "X-Checksum", string(qh.Trailer().GetBytes()))
+	qh.AddParsedHeaderBytes([]byte("Content-Length"), []byte("12"))
+	assert.DeepEqual(t, 12, qh.ContentLength())
+}

@@ -22,7 +22,9 @@ import (
 	"time"
 
 	"github.com/cloudwego/hertz/internal/bytestr"
+	internalStats "github.com/cloudwego/hertz/internal/stats"
 	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/common/tracer/stats"
 	"github.com/cloudwego/hertz/pkg/network"
 	"github.com/cloudwego/hertz/pkg/protocol/http1/resp"
 )
@@ -59,6 +61,7 @@ func (engine *Engine) ServeRingRequest(c context.Context, hdrBuf []byte, isHTTP1
 		if rc.IsExiled() {
 			return
 		}
+		rc.SetHijackHandler(nil)
 		rc.Reset()
 		engine.ctxPool.Put(rc)
 	}()
@@ -81,10 +84,22 @@ func (engine *Engine) ServeRingRequest(c context.Context, hdrBuf []byte, isHTTP1
 	}
 	if engine.enableTrace {
 		cc = engine.tracerCtl.DoStart(c, rc)
+		ti := rc.GetTraceInfo()
+		if ti != nil && ti.Stats() != nil {
+			cl := rc.Request.Header.ContentLength()
+			if cl < 0 {
+				cl = 0
+			}
+			ti.Stats().SetRecvSize(rc.Request.Header.Len() + cl)
+		}
+		internalStats.Record(ti, stats.ServerHandleStart, nil)
 	}
 
 	engine.ServeHTTP(cc, rc)
 	handlerEndNS := time.Now().UnixNano()
+	if engine.enableTrace {
+		internalStats.Record(rc.GetTraceInfo(), stats.ServerHandleFinish, err)
+	}
 
 	if hooks.BeforeWrite != nil {
 		if bwErr := hooks.BeforeWrite(cc, rc); bwErr != nil {
@@ -103,12 +118,35 @@ func (engine *Engine) ServeRingRequest(c context.Context, hdrBuf []byte, isHTTP1
 	}
 
 	if rc.Response.GetHijackWriter() != nil {
-		_ = rc.Response.GetHijackWriter().Finalize()
+		err = rc.Response.GetHijackWriter().Finalize()
+		if err != nil {
+			connClose = true
+		}
+		if hooks.WriteAndComplete != nil {
+			if werr := hooks.WriteAndComplete(rc, nil, nil, connClose, handlerEndNS); werr != nil && err == nil {
+				err = werr
+			}
+		}
+		return hdrBuf, err
 	}
 
 	if rc.Response.IsBodyStream() && hooks.WriteStream != nil {
+		if engine.enableTrace {
+			internalStats.Record(rc.GetTraceInfo(), stats.WriteStart, nil)
+		}
 		if werr := hooks.WriteStream(rc, connClose, handlerEndNS); werr != nil {
 			err = werr
+		}
+		if engine.enableTrace {
+			ti := rc.GetTraceInfo()
+			if ti != nil && ti.Stats() != nil {
+				cl := rc.Response.Header.ContentLength()
+				if cl < 0 {
+					cl = 0
+				}
+				ti.Stats().SetSendSize(rc.Response.Header.GetHeaderLength() + cl)
+			}
+			internalStats.Record(ti, stats.WriteFinish, err)
 		}
 		return hdrBuf, err
 	}
@@ -138,8 +176,22 @@ func (engine *Engine) ServeRingRequest(c context.Context, hdrBuf []byte, isHTTP1
 	}
 
 	if hooks.WriteAndComplete != nil {
+		if engine.enableTrace {
+			internalStats.Record(rc.GetTraceInfo(), stats.WriteStart, nil)
+		}
 		if werr := hooks.WriteAndComplete(rc, hdrBuf, body, connClose, handlerEndNS); werr != nil {
 			err = werr
+		}
+		if engine.enableTrace {
+			ti := rc.GetTraceInfo()
+			if ti != nil && ti.Stats() != nil {
+				cl := rc.Response.Header.ContentLength()
+				if cl < 0 {
+					cl = 0
+				}
+				ti.Stats().SetSendSize(rc.Response.Header.GetHeaderLength() + cl)
+			}
+			internalStats.Record(ti, stats.WriteFinish, err)
 		}
 	}
 	return hdrBuf, err

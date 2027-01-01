@@ -26,6 +26,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/common/config"
+	"github.com/cloudwego/hertz/pkg/common/tracer/stats"
 	"github.com/cloudwego/hertz/pkg/network"
 )
 
@@ -190,4 +191,113 @@ func TestRingDirectServeAndBinder(t *testing.T) {
 	}
 	// Ensure io import is used only if needed.
 	_ = io.Discard
+}
+
+type fakeRingExtWriter struct {
+	buf       bytes.Buffer
+	finalized int
+}
+
+func (w *fakeRingExtWriter) Write(p []byte) (int, error) { return w.buf.Write(p) }
+func (w *fakeRingExtWriter) Flush() error                { return nil }
+func (w *fakeRingExtWriter) Finalize() error             { w.finalized++; return nil }
+
+type fakeRingTracer struct {
+	recvSize int
+	sendSize int
+	events   []stats.Event
+}
+
+func (ft *fakeRingTracer) Start(ctx context.Context, c *app.RequestContext) context.Context {
+	return ctx
+}
+
+func (ft *fakeRingTracer) Finish(ctx context.Context, c *app.RequestContext) {
+	ti := c.GetTraceInfo()
+	if ti == nil || ti.Stats() == nil {
+		return
+	}
+	ft.recvSize = ti.Stats().RecvSize()
+	ft.sendSize = ti.Stats().SendSize()
+	for _, ev := range []stats.Event{stats.ServerHandleStart, stats.ServerHandleFinish, stats.WriteStart, stats.WriteFinish} {
+		if ti.Stats().GetEvent(ev) != nil {
+			ft.events = append(ft.events, ev)
+		}
+	}
+}
+
+func TestRingDirectHijackAndTrace(t *testing.T) {
+	tr := &fakeRingTracer{}
+	opt := config.NewOptions(nil)
+	opt.Tracers = append(opt.Tracers, tr)
+	engine := NewEngine(opt)
+	if err := engine.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.MarkAsRunning(); err != nil {
+		t.Fatal(err)
+	}
+	engine.GET("/hijack", func(ctx context.Context, c *app.RequestContext) {
+		hw := &fakeRingExtWriter{}
+		_, _ = hw.Write([]byte("raw"))
+		c.Response.HijackWriter(hw)
+		c.Hijack(func(netConn network.Conn) {})
+	})
+	engine.POST("/trace", func(ctx context.Context, c *app.RequestContext) {
+		c.String(200, "hello")
+	})
+
+	var completeCalls int32
+	var gotHdrLen, gotBodyLen int
+	_, err := engine.ServeRingRequest(context.Background(), nil, true, false, RingRequestHooks{
+		Populate: func(rc *app.RequestContext) {
+			if rc.GetHijackHandler() != nil {
+				t.Errorf("stale HijackHandler survived pool recycle")
+			}
+			rc.Request.Header.SetMethodBytes([]byte("GET"))
+			rc.Request.Header.SetRequestURIBytes([]byte("/hijack"))
+			rc.Request.Header.SetHostBytes([]byte("example.local"))
+			rc.Request.Header.SetHTTPVersion(1, 1)
+		},
+		WriteAndComplete: func(rc *app.RequestContext, h, b []byte, _ bool, _ int64) error {
+			atomic.AddInt32(&completeCalls, 1)
+			gotHdrLen = len(h)
+			gotBodyLen = len(b)
+			if hw, ok := rc.Response.GetHijackWriter().(*fakeRingExtWriter); !ok || hw.finalized != 1 {
+				t.Errorf("expected Finalize called once before WriteAndComplete")
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("hijack failed: %v", err)
+	}
+	if completeCalls != 1 || gotHdrLen != 0 || gotBodyLen != 0 {
+		t.Fatalf("hijack complete=%d hdr=%d body=%d", completeCalls, gotHdrLen, gotBodyLen)
+	}
+
+	// Next pooled RequestContext must not inherit HijackHandler; also verify trace stats.
+	tr.events = nil
+	_, err = engine.ServeRingRequest(context.Background(), nil, true, false, RingRequestHooks{
+		Populate: func(rc *app.RequestContext) {
+			if rc.GetHijackHandler() != nil {
+				t.Errorf("stale HijackHandler leaked across requests")
+			}
+			rc.Request.Header.SetMethodBytes([]byte("POST"))
+			rc.Request.Header.SetRequestURIBytes([]byte("/trace"))
+			rc.Request.Header.SetHostBytes([]byte("example.local"))
+			rc.Request.Header.SetHTTPVersion(1, 1)
+			rc.Request.Header.SetContentLength(4)
+			rc.Request.SetBodyRaw([]byte("ping"))
+		},
+		WriteAndComplete: func(rc *app.RequestContext, h, b []byte, _ bool, _ int64) error {
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("trace failed: %v", err)
+	}
+	if tr.recvSize <= 0 || tr.sendSize <= 0 || len(tr.events) != 4 {
+		t.Fatalf("trace stats incomplete: recv=%d send=%d events=%d", tr.recvSize, tr.sendSize, len(tr.events))
+	}
 }

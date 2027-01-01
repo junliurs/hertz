@@ -865,9 +865,63 @@ func (h *ResponseHeader) AddArgBytes(key, value []byte, noValue bool) {
 	h.h = appendArgBytes(h.h, key, value, noValue)
 }
 
+func containsTokenCI(val, token []byte) bool {
+	start := 0
+	for start <= len(val) {
+		end := start
+		for end < len(val) && val[end] != ',' {
+			end++
+		}
+		part := val[start:end]
+		for len(part) > 0 && (part[0] == ' ' || part[0] == '\t') {
+			part = part[1:]
+		}
+		for len(part) > 0 && (part[len(part)-1] == ' ' || part[len(part)-1] == '\t') {
+			part = part[:len(part)-1]
+		}
+		if utils.CaseInsensitiveCompare(part, token) {
+			return true
+		}
+		if end == len(val) {
+			break
+		}
+		start = end + 1
+	}
+	return false
+}
+
 // AddParsedHeaderBytes adds a pre-parsed response header without allocating
 // temporary strings while preserving special-header handling and normalization.
 func (h *ResponseHeader) AddParsedHeaderBytes(key, value []byte) {
+	if len(key) > 0 {
+		switch key[0] | 0x20 {
+		case 'd':
+			if utils.CaseInsensitiveCompare(bytestr.StrDate, key) {
+				if !h.disableNormalizing {
+					h.h = appendArgBytes(h.h, bytestr.StrDate, value, ArgsHasValue)
+				} else {
+					h.h = appendArgBytes(h.h, key, value, ArgsHasValue)
+				}
+				return
+			}
+		case 'c':
+			if utils.CaseInsensitiveCompare(bytestr.StrConnection, key) {
+				if containsTokenCI(value, bytestr.StrClose) {
+					h.SetConnectionClose(true)
+				} else {
+					h.ResetConnectionClose()
+					if !h.disableNormalizing {
+						h.bufKV.key = append(h.bufKV.key[:0], key...)
+						utils.NormalizeHeaderKey(h.bufKV.key, false)
+						h.h = appendArgBytes(h.h, h.bufKV.key, value, ArgsHasValue)
+					} else {
+						h.h = appendArgBytes(h.h, key, value, ArgsHasValue)
+					}
+				}
+				return
+			}
+		}
+	}
 	if h.setSpecialHeader(key, value) {
 		return
 	}
@@ -1325,16 +1379,31 @@ func (h *RequestHeader) AddParsedHeaderBytes(key, value []byte) {
 				h.SetUserAgentBytes(value)
 				return
 			}
+		case 't':
+			if utils.CaseInsensitiveCompare(key, bytestr.StrTrailer) {
+				v := append(h.bufKV.value[:0], value...)
+				_ = h.Trailer().SetTrailers(v)
+				return
+			}
 		case 'c':
 			if utils.CaseInsensitiveCompare(key, bytestr.StrContentType) {
 				h.SetContentTypeBytes(value)
 				return
 			}
+			if utils.CaseInsensitiveCompare(key, bytestr.StrContentLength) {
+				if contentLength, err := ParseContentLength(value); err == nil {
+					h.SetContentLength(contentLength)
+				}
+				return
+			}
 			if utils.CaseInsensitiveCompare(key, bytestr.StrConnection) {
-				if bytes.Equal(value, bytestr.StrClose) {
+				if containsTokenCI(value, bytestr.StrClose) {
 					h.SetConnectionClose(true)
+				} else if !h.disableNormalizing {
+					h.bufKV.key = append(h.bufKV.key[:0], key...)
+					utils.NormalizeHeaderKey(h.bufKV.key, false)
+					h.h = appendArgBytes(h.h, h.bufKV.key, value, ArgsHasValue)
 				} else {
-					h.SetConnectionClose(false)
 					h.h = appendArgBytes(h.h, key, value, ArgsHasValue)
 				}
 				return
