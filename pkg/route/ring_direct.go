@@ -137,6 +137,20 @@ func (engine *Engine) ServeRingRequest(c context.Context, hdrBuf []byte, isHTTP1
 		if err == nil {
 			err = errRingHijackUnsupported
 		}
+		if rc.Response.GetHijackWriter() == nil {
+			if hooks.WriteAndComplete != nil {
+				if engine.enableTrace {
+					internalStats.Record(rc.GetTraceInfo(), stats.WriteStart, nil)
+				}
+				if werr := hooks.WriteAndComplete(rc, nil, nil, true, handlerEndNS); werr != nil && err == nil {
+					err = werr
+				}
+				if engine.enableTrace {
+					internalStats.Record(rc.GetTraceInfo(), stats.WriteFinish, err)
+				}
+			}
+			return hdrBuf, err
+		}
 	}
 	if connClose {
 		rc.Response.Header.SetCanonical(bytestr.StrConnection, bytestr.StrClose)
