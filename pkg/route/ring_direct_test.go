@@ -428,3 +428,109 @@ func TestRingDirectHijackAndTrace(t *testing.T) {
 		t.Fatalf("hijackbw expected bwErr + close + finalized=0, got err=%v close=%v hw=%+v", err, bwClose, bwHW)
 	}
 }
+
+type orderTracer struct {
+	events []string
+	body   string
+}
+
+func (ot *orderTracer) Start(ctx context.Context, c *app.RequestContext) context.Context {
+	return ctx
+}
+
+func (ot *orderTracer) Finish(ctx context.Context, c *app.RequestContext) {
+	ot.events = append(ot.events, "finish")
+	ot.body = string(c.Request.Body())
+}
+
+func TestRingDirectAfterFinishOrdering(t *testing.T) {
+	tr := &orderTracer{}
+	opt := config.NewOptions(nil)
+	opt.Tracers = append(opt.Tracers, tr)
+	opt.TransporterNewer = func(options *config.Options) network.Transporter { return &fakeRingTransporter{} }
+	engine := NewEngine(opt)
+	if err := engine.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.MarkAsRunning(); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.listenAndServe(); err != nil {
+		t.Fatal(err)
+	}
+	engine.POST("/normal", func(ctx context.Context, c *app.RequestContext) {
+		c.String(200, "ok")
+	})
+	engine.POST("/stream", func(ctx context.Context, c *app.RequestContext) {
+		c.SetStatusCode(200)
+		c.SetBodyStream(bytes.NewBufferString("stream-ok"), len("stream-ok"))
+	})
+
+	// Normal response: AfterFinish must run after Tracer.Finish and before Reset.
+	raw1 := []byte("first-body")
+	tr.events = nil
+	tr.body = ""
+	var afterBody string
+	_, err := engine.ServeRingRequest(context.Background(), nil, true, false, RingRequestHooks{
+		Populate: func(rc *app.RequestContext) {
+			rc.Request.Header.SetMethodBytes([]byte("POST"))
+			rc.Request.Header.SetRequestURIBytes([]byte("/normal"))
+			rc.Request.Header.SetHostBytes([]byte("example.local"))
+			rc.Request.Header.SetHTTPVersion(1, 1)
+			rc.Request.Header.SetContentLength(len(raw1))
+			rc.Request.SetBodyRaw(raw1)
+		},
+		WriteAndComplete: func(rc *app.RequestContext, h, b []byte, _ bool, _ int64) error {
+			tr.events = append(tr.events, "write")
+			return nil
+		},
+		AfterFinish: func(rc *app.RequestContext) {
+			tr.events = append(tr.events, "after")
+			afterBody = string(rc.Request.Body())
+			copy(raw1, "OVERWRITTE")
+		},
+	})
+	if err != nil {
+		t.Fatalf("normal failed: %v", err)
+	}
+	if strings.Join(tr.events, ",") != "write,finish,after" {
+		t.Fatalf("normal order=%v want [write finish after]", tr.events)
+	}
+	if tr.body != "first-body" || afterBody != "first-body" {
+		t.Fatalf("normal body finish=%q after=%q want first-body", tr.body, afterBody)
+	}
+
+	// Stream response: same ordering guarantee.
+	raw2 := []byte("second-body")
+	tr.events = nil
+	tr.body = ""
+	afterBody = ""
+	_, err = engine.ServeRingRequest(context.Background(), nil, true, false, RingRequestHooks{
+		Populate: func(rc *app.RequestContext) {
+			rc.Request.Header.SetMethodBytes([]byte("POST"))
+			rc.Request.Header.SetRequestURIBytes([]byte("/stream"))
+			rc.Request.Header.SetHostBytes([]byte("example.local"))
+			rc.Request.Header.SetHTTPVersion(1, 1)
+			rc.Request.Header.SetContentLength(len(raw2))
+			rc.Request.SetBodyRaw(raw2)
+		},
+		WriteStream: func(rc *app.RequestContext, _ bool, _ int64) error {
+			tr.events = append(tr.events, "writeStream")
+			return nil
+		},
+		AfterFinish: func(rc *app.RequestContext) {
+			tr.events = append(tr.events, "after")
+			afterBody = string(rc.Request.Body())
+			copy(raw2, "OVERWRITTEN")
+		},
+	})
+	if err != nil {
+		t.Fatalf("stream failed: %v", err)
+	}
+	if strings.Join(tr.events, ",") != "writeStream,finish,after" {
+		t.Fatalf("stream order=%v want [writeStream finish after]", tr.events)
+	}
+	if tr.body != "second-body" || afterBody != "second-body" {
+		t.Fatalf("stream body finish=%q after=%q want second-body", tr.body, afterBody)
+	}
+}

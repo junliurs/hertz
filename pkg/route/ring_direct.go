@@ -47,6 +47,9 @@ type RingRequestHooks struct {
 	WriteAndComplete func(rc *app.RequestContext, hdrBuf, body []byte, connClose bool, handlerEndNS int64) error
 	// WriteStream optionally streams rc.Response's body stream incrementally.
 	WriteStream func(rc *app.RequestContext, connClose bool, handlerEndNS int64) error
+	// AfterFinish runs after tracer DoFinish (if enabled) and before rc is reset
+	// or returned to ctxPool.
+	AfterFinish func(rc *app.RequestContext)
 }
 
 var errRingHijackUnsupported = errors.New("hertz: connection hijack is not supported on meshlib ring")
@@ -59,15 +62,23 @@ func (engine *Engine) ServeRingRequest(c context.Context, hdrBuf []byte, isHTTP1
 	cc := c
 	var err error
 	defer func() {
-		if engine.enableTrace {
-			engine.tracerCtl.DoFinish(cc, rc, err)
+		release := func() {
+			if hooks.AfterFinish != nil {
+				hooks.AfterFinish(rc)
+			}
+			if rc.IsExiled() {
+				return
+			}
+			rc.SetHijackHandler(nil)
+			rc.Reset()
+			engine.ctxPool.Put(rc)
 		}
-		if rc.IsExiled() {
+		if engine.enableTrace {
+			defer release()
+			engine.tracerCtl.DoFinish(cc, rc, err)
 			return
 		}
-		rc.SetHijackHandler(nil)
-		rc.Reset()
-		engine.ctxPool.Put(rc)
+		release()
 	}()
 
 	rc.HTMLRender = engine.htmlRender
